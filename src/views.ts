@@ -341,7 +341,12 @@ export class PullRequestsView implements vscode.TreeDataProvider<
 		const current = this.worktrees.find(
 			(item) => item.path === this.currentPath,
 		);
-		const due = new Map(this.items.map((item) => [item, this.dueAt(item)]));
+		// With one review time for all PRs, the earliest start is also due first.
+		const due = new Map(
+			Object.keys(this.reviewClock?.labels ?? {}).length
+				? this.items.map((item) => [item, this.dueAt(item)])
+				: [],
+		);
 		const started = (item: PullRequest) =>
 			Date.parse(item.reviewClockStart ?? "") || Infinity;
 		rows.push(
@@ -358,7 +363,7 @@ export class PullRequestsView implements vscode.TreeDataProvider<
 							) ||
 						Number(b.reviewRequested) - Number(a.reviewRequested) ||
 						// Earliest due first; PRs without review time last.
-						due.get(a)! - due.get(b)! ||
+						(due.get(a) ?? 0) - (due.get(b) ?? 0) ||
 						started(a) - started(b) ||
 						0,
 				)
