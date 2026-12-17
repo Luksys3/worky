@@ -216,12 +216,15 @@ function parseCommands(
 					`${label}.cwd must be a relative path inside the worktree.`,
 				);
 			const command = string(entry.command, `${label}.command`);
-			// Reported only for commands that run, so a left-out one is reported once.
-			for (const key of Object.keys(entry))
-				if (!["name", "cwd", "command"].includes(key))
-					read(() => {
-						throw new Error(`Unknown field ${label}.${key}.`);
-					});
+			// A field Worky doesn't know may change how the command should run,
+			// such as a misspelled cwd, so the command is left out rather than run.
+			const unknown = Object.keys(entry).find(
+				(key) => !["name", "cwd", "command"].includes(key),
+			);
+			if (unknown)
+				throw new Error(
+					`${label} has unknown field ${unknown}, so it doesn't run.`,
+				);
 			names.add(name);
 			commands.push({ name, cwd, command });
 		}),
@@ -247,8 +250,11 @@ export async function readConfig(root: string): Promise<ProjectConfig> {
 	try {
 		text = await fs.readFile(filename, "utf8");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT")
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+			// A file restored with the same problems is reported again.
+			reported.delete(filename);
 			return { setup: [] };
+		}
 		report(filename, `\0${message(error)}`, [
 			`Cannot read it, so it was ignored: ${message(error)}`,
 		]);
@@ -271,7 +277,12 @@ export async function readConfig(root: string): Promise<ProjectConfig> {
 function report(file: string, content: string, problems: string[]): void {
 	if (reported.get(file) === content) return;
 	reported.set(file, content);
-	if (problems.length) reportProblems?.(file, problems);
+	if (!problems.length) return;
+	try {
+		reportProblems?.(file, problems);
+	} catch {
+		// Reporting must never stop Worky from using the configuration.
+	}
 }
 
 function message(error: unknown): string {

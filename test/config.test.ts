@@ -76,11 +76,25 @@ test("an unknown field is ignored and the rest of worky.json still applies", () 
 		{ baseBranch: "main", setup: [{ name: "A", cwd: ".", command: "x" }] },
 		/Unknown field futureFeature was ignored/,
 	);
-	ignores(
-		{ setup: [{ name: "A", command: "x", when: "always" }] },
-		{ setup: [{ name: "A", cwd: ".", command: "x" }] },
-		/Unknown field setup\[0\]\.when/,
+	// An unknown field in a command may change how it should run, so the command doesn't run.
+	const commands = parsed({
+		setup: [{ name: "A", command: "x" }],
+		teardown: [
+			{ name: "Drop", enabled: false, command: "drop databases" },
+			{ name: "Typo", cdw: "apps/api", command: "make down" },
+			{ name: "Stop", command: "make stop" },
+		],
+	});
+	assert.deepEqual(commands.config, {
+		setup: [{ name: "A", cwd: ".", command: "x" }],
+		teardown: [{ name: "Stop", cwd: ".", command: "make stop" }],
+	});
+	assert.equal(commands.problems.length, 2, commands.problems.join("\n"));
+	assert.match(
+		commands.problems[0]!,
+		/teardown\[0\] has unknown field enabled/,
 	);
+	assert.match(commands.problems[1]!, /teardown\[1\] has unknown field cdw/);
 	assert.deepEqual(parsed({ $schema: "./schema.json" }).problems, []);
 });
 
@@ -211,6 +225,20 @@ test("missing config skips setup; explicit config is used; invalid JSON counts a
 	// Reported again once the file changes.
 	assert.equal(reports.length, 2);
 	assert.match(reports[1]![0]!, /Unknown field typo/);
+	// Deleted and restored with the same content: reported again.
+	await fs.rm(path.join(root, "worky.json"));
+	assert.deepEqual(await readConfig(root), { setup: [] });
+	await fs.writeFile(
+		path.join(root, "worky.json"),
+		JSON.stringify({ baseBranch: "main", typo: 1 }),
+	);
+	await readConfig(root);
+	assert.equal(reports.length, 3);
+	// A failing handler doesn't stop the configuration from loading.
+	onConfigProblems(() => {
+		throw new Error("handler failed");
+	});
+	assert.deepEqual(await readConfig(root), { baseBranch: "main", setup: [] });
 	await fs.symlink(path.dirname(root), path.join(root, "outside"));
 	await assert.rejects(
 		commandDirectory(root, "outside"),

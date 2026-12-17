@@ -60,6 +60,7 @@ export class Worky implements vscode.Disposable {
 	private startingTask = false;
 	private rescanStatus = false;
 	private reviewClockError?: string;
+	private ignoredRemote?: string;
 	private counter?: ChangeCounter;
 	private countsTimer?: ReturnType<typeof setTimeout>;
 	// Deletions run one at a time: each can spend minutes removing node_modules, and
@@ -77,9 +78,8 @@ export class Worky implements vscode.Disposable {
 
 	constructor() {
 		// worky.json problems never stop Worky; say what was ignored, once per change to the file.
-		onConfigProblems((file, problems) => {
-			for (const problem of problems)
-				this.log.appendLine(`${file}: ${problem}`);
+		onConfigProblems((file, problems) =>
+			// Notifications.show also writes the full message to the Worky log.
 			this.notifications.show(
 				`Worky ignored ${problems.length === 1 ? "a problem" : `${problems.length} problems`} in ${file}: ${problems.join(" ")}`,
 				"warning",
@@ -88,8 +88,8 @@ export class Worky implements vscode.Disposable {
 					title: "Open worky.json",
 					arguments: [vscode.Uri.file(file)],
 				},
-			);
-		});
+			),
+		);
 		this.disposables.push({ dispose: () => onConfigProblems(undefined) });
 		const worktrees = vscode.window.createTreeView("worky.worktrees", {
 			treeDataProvider: this.worktreeView,
@@ -338,6 +338,27 @@ export class Worky implements vscode.Disposable {
 		this.notifications.show(`Worky: ${message(error)}`, "error");
 	}
 
+	/** worky.json's remote, unless the repository has no such remote: then Worky finds one itself. */
+	private async projectRemote(
+		repositoryPath: string,
+		remote: string | undefined,
+	): Promise<string> {
+		const remotes = remote
+			? (await git(repositoryPath, ["remote"]))
+					.split("\n")
+					.map((name) => name.trim())
+			: [];
+		const missing =
+			remote && !remotes.includes(remote) ? remote : undefined;
+		if (missing && missing !== this.ignoredRemote)
+			this.notifications.show(
+				`Worky ignored remote “${missing}” in worky.json: the repository has no such Git remote.`,
+				"warning",
+			);
+		this.ignoredRemote = missing;
+		return missing ? "" : (remote ?? "");
+	}
+
 	/** Review time needs the repository's policy and the user's working hours. */
 	private updateReviewClock(
 		hours: number | undefined,
@@ -499,6 +520,9 @@ export class Worky implements vscode.Disposable {
 					]),
 				)[0]?.path ?? repositoryPath;
 			const worktreesPath = config.get<string>("worktreesPath");
+			const remote =
+				config.get<string>("remote") ||
+				(await this.projectRemote(repositoryPath, project.remote));
 			const values = {
 				repositoryPath,
 				worktreesPath: worktreesPath
@@ -512,7 +536,7 @@ export class Worky implements vscode.Disposable {
 					config.get<string>("baseBranch") ||
 					project.baseBranch ||
 					"",
-				remote: config.get<string>("remote") || project.remote || "",
+				remote,
 			};
 			const key = JSON.stringify({
 				...values,
