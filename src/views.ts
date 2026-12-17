@@ -1,5 +1,10 @@
 import * as vscode from "vscode";
-import { ReviewClock, reviewStatus } from "./review-time";
+import {
+	ReviewClock,
+	reviewDueAt,
+	reviewHours,
+	reviewStatus,
+} from "./review-time";
 import { matchesPullRequest } from "./git";
 import { compareWorktrees, PullRequest, Worktree } from "./model";
 import type { Repository } from "./repositories";
@@ -155,12 +160,13 @@ export class PullRequestItem extends vscode.TreeItem {
 		currentPath?: string,
 		clock?: ReviewClock,
 	) {
+		const policy = clock && reviewHours(pullRequest.labels ?? [], clock);
 		const review =
-			clock && pullRequest.reviewClockStart
+			clock && policy && pullRequest.reviewClockStart
 				? reviewStatus(
 						Date.parse(pullRequest.reviewClockStart),
 						Date.now(),
-						clock,
+						{ ...clock, hours: policy.hours },
 					)
 				: undefined;
 		// The time left leads, so the most urgent review reads first.
@@ -220,7 +226,7 @@ export class PullRequestItem extends vscode.TreeItem {
 				hour: "2-digit",
 				minute: "2-digit",
 			});
-		this.tooltip = `#${pullRequest.number} ${pullRequest.title}\n${pullRequest.headBranch}\nBy ${pullRequest.author}${existing ? `\nWorktree: ${existing.path}` : ""}${pullRequest.reviewRequested ? "\nYour review requested (directly or through a team)" : ""}${review ? `\nReview time started: ${time(Date.parse(pullRequest.reviewClockStart!))}\nRespond by: ${time(review.due)} (${clock!.timeZone})` : ""}`;
+		this.tooltip = `#${pullRequest.number} ${pullRequest.title}\n${pullRequest.headBranch}\nBy ${pullRequest.author}${existing ? `\nWorktree: ${existing.path}` : ""}${pullRequest.reviewRequested ? "\nYour review requested (directly or through a team)" : ""}${review ? `\nReview time: ${policy!.hours}h${policy!.label ? ` (${policy!.label})` : ""}, started ${time(Date.parse(pullRequest.reviewClockStart!))}\nRespond by: ${time(review.due)} (${clock!.timeZone})` : ""}`;
 	}
 }
 
@@ -296,6 +302,17 @@ export class PullRequestsView implements vscode.TreeDataProvider<
 	error?: string;
 	reviewWarning?: string;
 	reviewClock?: ReviewClock;
+
+	private dueAt(pullRequest: PullRequest): number {
+		const start = Date.parse(pullRequest.reviewClockStart ?? "");
+		if (!this.reviewClock || !start) return Infinity;
+		const { hours } = reviewHours(
+			pullRequest.labels ?? [],
+			this.reviewClock,
+		);
+		return reviewDueAt(start, { ...this.reviewClock, hours });
+	}
+
 	getTreeItem(item: PullRequestItem | InfoItem): vscode.TreeItem {
 		return item;
 	}
@@ -324,6 +341,9 @@ export class PullRequestsView implements vscode.TreeDataProvider<
 		const current = this.worktrees.find(
 			(item) => item.path === this.currentPath,
 		);
+		const due = new Map(this.items.map((item) => [item, this.dueAt(item)]));
+		const started = (item: PullRequest) =>
+			Date.parse(item.reviewClockStart ?? "") || Infinity;
 		rows.push(
 			...[...this.items]
 				.sort(
@@ -337,10 +357,9 @@ export class PullRequestsView implements vscode.TreeDataProvider<
 								),
 							) ||
 						Number(b.reviewRequested) - Number(a.reviewRequested) ||
-						// Earliest review clock first; PRs without one last.
-						(Date.parse(a.reviewClockStart ?? "") || Infinity) -
-							(Date.parse(b.reviewClockStart ?? "") ||
-								Infinity) ||
+						// Earliest due first; PRs without review time last.
+						due.get(a)! - due.get(b)! ||
+						started(a) - started(b) ||
 						0,
 				)
 				.map((item) => {

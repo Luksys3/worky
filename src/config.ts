@@ -14,6 +14,8 @@ export interface ProjectConfig {
 	teardown?: SetupCommand[];
 	issuePatterns?: string[];
 	reviewTimeHours?: number;
+	/** Shorter review times for PRs with these labels, in working hours. */
+	reviewTimeLabels?: Record<string, number>;
 }
 
 function issueRegExp(pattern: string): RegExp {
@@ -57,6 +59,7 @@ export function parseConfig(value: unknown): ProjectConfig {
 				"teardown",
 				"issuePatterns",
 				"reviewTimeHours",
+				"reviewTimeLabels",
 			].includes(key)
 		)
 			throw new Error(`Unknown worky.json field: ${key}.`);
@@ -96,20 +99,37 @@ export function parseConfig(value: unknown): ProjectConfig {
 			return pattern;
 		});
 	}
-	if (value.reviewTimeHours !== undefined) {
-		const hours = value.reviewTimeHours;
-		if (
-			typeof hours !== "number" ||
-			!Number.isFinite(hours) ||
-			hours <= 0 ||
-			hours > 1000
-		)
+	if (value.reviewTimeHours !== undefined)
+		config.reviewTimeHours = workingHours(
+			value.reviewTimeHours,
+			"reviewTimeHours",
+		);
+	if (value.reviewTimeLabels !== undefined) {
+		if (config.reviewTimeHours === undefined)
+			throw new Error("reviewTimeLabels needs reviewTimeHours.");
+		if (!object(value.reviewTimeLabels))
 			throw new Error(
-				"reviewTimeHours must be a positive number of working hours.",
+				"reviewTimeLabels must map label names to working hours.",
 			);
-		config.reviewTimeHours = hours;
+		config.reviewTimeLabels = Object.fromEntries(
+			Object.entries(value.reviewTimeLabels).map(([label, hours]) => [
+				label,
+				workingHours(hours, `reviewTimeLabels["${label}"]`),
+			]),
+		);
 	}
 	return config;
+}
+
+function workingHours(value: unknown, field: string): number {
+	if (
+		typeof value !== "number" ||
+		!Number.isFinite(value) ||
+		value <= 0 ||
+		value > 1000
+	)
+		throw new Error(`${field} must be a positive number of working hours.`);
+	return value;
 }
 
 function parseCommands(value: unknown, field: string): SetupCommand[] {

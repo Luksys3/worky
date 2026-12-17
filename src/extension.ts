@@ -324,7 +324,10 @@ export class Worky implements vscode.Disposable {
 	}
 
 	/** Review time needs the repository's policy and the user's working hours. */
-	private updateReviewClock(hours: number | undefined): void {
+	private updateReviewClock(
+		hours: number | undefined,
+		labels: Record<string, number> | undefined,
+	): void {
 		let clock: ReviewClock | undefined;
 		let error: string | undefined;
 		if (hours) {
@@ -339,6 +342,7 @@ export class Worky implements vscode.Disposable {
 					);
 				clock = {
 					hours,
+					labels,
 					timeZone,
 					schedule: parseWorkingHours(
 						config.get("workingHours") ?? defaultWorkingHours,
@@ -466,7 +470,10 @@ export class Worky implements vscode.Disposable {
 			await this.setPullRequestsEnabled(
 				project.pullRequests?.enabled ?? true,
 			);
-			this.updateReviewClock(project.reviewTimeHours);
+			this.updateReviewClock(
+				project.reviewTimeHours,
+				project.reviewTimeLabels,
+			);
 			const mainPath =
 				parseWorktrees(
 					await git(repositoryPath, [

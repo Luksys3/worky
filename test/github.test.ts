@@ -29,7 +29,8 @@ test("paginates all PRs and marks review requests using the authenticated accoun
 				incomplete_results: false,
 			});
 		}
-		if (url.endsWith("page=2")) return Response.json([pr(2)]);
+		if (url.endsWith("page=2"))
+			return Response.json([{ ...pr(2), labels: [{ name: "Urgent" }] }]);
 		return Response.json([pr(1)], {
 			headers: {
 				link: '<https://api.github.com/repos/example/apps/pulls?page=2>; rel="next"',
@@ -43,6 +44,8 @@ test("paginates all PRs and marks review requests using the authenticated accoun
 	assert.equal(result.pullRequests[0]?.reviewRequested, false);
 	assert.equal(result.pullRequests[1]?.reviewRequested, true);
 	assert.equal(result.pullRequests[1]?.draft, true);
+	assert.deepEqual(result.pullRequests[0]?.labels, []);
+	assert.deepEqual(result.pullRequests[1]?.labels, ["Urgent"]);
 	assert.equal(urls.length, 4);
 });
 

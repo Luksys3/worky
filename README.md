@@ -84,6 +84,15 @@ Set your team's review time in `worky.json`, in working hours:
 
 PRs that request your review directly then show the working time left, such as `3h 20m left`, or how late you are, such as `Overdue by 1h 5m`, in front of the title. The clock starts at the latest request for your review, or when the PR is marked ready if that came later, and only counts your working hours. Drafts and team requests don't count down.
 
+PRs with certain labels can have their own review time. When a PR has several of them, the shortest applies:
+
+```json
+{
+	"reviewTimeHours": 8,
+	"reviewTimeLabels": { "Urgent": 4, "Critical": 1 }
+}
+```
+
 Set your working hours and time zone in your user settings on the computer you work from. Remote machines often run in UTC.
 
 ```json

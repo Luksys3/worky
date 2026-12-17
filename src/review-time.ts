@@ -14,8 +14,25 @@ export type WeeklySchedule = [number, number][][];
 
 export interface ReviewClock {
 	hours: number;
+	/** Shorter review times by PR label. */
+	labels?: Record<string, number>;
 	schedule: WeeklySchedule;
 	timeZone: string;
+}
+
+/** A PR's review time: the shortest of its configured labels, else the default. */
+export function reviewHours(
+	labels: readonly string[],
+	clock: Pick<ReviewClock, "hours" | "labels">,
+): { hours: number; label?: string } {
+	let result: { hours: number; label: string } | undefined;
+	for (const [label, hours] of Object.entries(clock.labels ?? {}))
+		if (
+			(!result || hours < result.hours) &&
+			labels.some((name) => name.toLowerCase() === label.toLowerCase())
+		)
+			result = { hours, label };
+	return result ?? { hours: clock.hours };
 }
 
 export const defaultWorkingHours: Record<Weekday, string> = {
