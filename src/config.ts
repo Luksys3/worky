@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import * as z from "zod";
 
 export interface SetupCommand {
 	name: string;
@@ -40,196 +41,244 @@ function object(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function string(value: unknown, field: string): string {
-	if (typeof value !== "string" || !value.trim() || value.includes("\0"))
-		throw new Error(`${field} must be a nonempty string.`);
-	return value;
-}
+const nonempty = "must be a nonempty string";
+const text = () =>
+	z
+		.string({ error: nonempty })
+		.min(1, nonempty)
+		.refine(
+			(value) => value.trim() !== "" && !value.includes("\0"),
+			nonempty,
+		);
 
-const fields = [
-	"$schema",
-	"baseBranch",
-	"remote",
-	"pullRequests",
-	"setup",
-	"teardown",
-	"issuePatterns",
-	"reviewTimeHours",
-	"reviewTimeLabels",
-];
+const workingHoursError =
+	"must be a positive number of working hours, up to 1000";
+const workingHours = z
+	.number({ error: workingHoursError })
+	.gt(0, workingHoursError)
+	.max(1000, workingHoursError);
+
+const cwd = text()
+	// Use portable repository-relative paths, also when this file was written on another OS.
+	.refine(
+		(cwd) =>
+			!path.posix.isAbsolute(cwd) &&
+			!path.win32.isAbsolute(cwd) &&
+			!cwd.includes("\\") &&
+			!cwd.split("/").includes(".."),
+		"must be a relative path inside the worktree",
+	)
+	.default(".")
+	.meta({
+		description:
+			"Directory relative to the new worktree root. Use forward slashes; parent traversal and absolute paths are not allowed.",
+	});
+
+const command = (name: string, command: string) =>
+	z.strictObject(
+		{
+			name: text()
+				.transform((name) => name.trim())
+				.meta({ description: name }),
+			cwd,
+			command: text().meta({ description: command }),
+		},
+		{ error: "must be an object with a name and a command" },
+	);
+
+/**
+ * worky.json. The JSON schema is generated from this (`pnpm schema`) and is
+ * strict; parseConfig reads it leniently.
+ */
+export const configSchema = z.strictObject({
+	$schema: z.string().optional(),
+	baseBranch: text().optional().meta({
+		description:
+			"Base branch for new branches. Omit to discover the remote default branch.",
+	}),
+	remote: text().optional().meta({
+		description:
+			"Git remote. Omit to use origin, or the first available remote.",
+	}),
+	setup: z
+		.array(
+			command(
+				"Unique terminal name.",
+				"Bash command to run. The terminal stays interactive afterwards.",
+			),
+			{ error: "must be a list of commands" },
+		)
+		.optional()
+		.meta({
+			description:
+				"Commands to run in separate interactive terminals, in parallel, after Worky creates a worktree. Omit for no setup.",
+		}),
+	teardown: z
+		.array(
+			command(
+				"Unique name, shown in the Worky log.",
+				"Bash command to run.",
+			),
+			{ error: "must be a list of commands" },
+		)
+		.optional()
+		.meta({
+			description:
+				"Commands to run one at a time in the worktree before Worky deletes it, such as dropping its databases. If one fails, Worky asks before deleting the worktree. Omit for no teardown.",
+		}),
+	issuePatterns: z
+		.array(
+			text().refine((pattern) => {
+				try {
+					issueRegExp(pattern);
+					return true;
+				} catch {
+					return false;
+				}
+			}, "must be a valid regular expression"),
+			{ error: "must be a list of regular expressions" },
+		)
+		.optional()
+		.meta({
+			description:
+				"Regular expressions for issue keys. New T3 Task names the branch after the first key in the task text, matched case-insensitively as a whole word and written in upper case. Without one, or without issuePatterns, T3 names the branch.",
+		}),
+	reviewTimeHours: workingHours.optional().meta({
+		description:
+			"Working hours a reviewer has to submit a review. The PR list counts down from the latest direct request for your review, or from marking the PR ready, within your worky.reviews.workingHours. Omit to hide review time.",
+	}),
+	reviewTimeLabels: z
+		.record(z.string(), workingHours, {
+			error: "must map label names to working hours",
+		})
+		.optional()
+		.meta({
+			description:
+				'Review times for PRs with these labels, in working hours, such as {"Urgent": 4}. Label names match case-insensitively; with several, the shortest applies. Other PRs use reviewTimeHours, which must be set.',
+		}),
+	pullRequests: z
+		.strictObject(
+			{
+				enabled: z
+					.boolean({ error: "must be true or false" })
+					.optional()
+					.meta({
+						default: true,
+						description:
+							"Disable to hide the PR view and sign-in action, cancel active requests, and stop PR loading.",
+					}),
+			},
+			{ error: "must be an object" },
+		)
+		.optional()
+		.meta({ description: "Pull request features for this checkout." }),
+});
+
+/** Why `input` doesn't match `schema`, or undefined when it does. */
+function check<T>(
+	schema: z.ZodType<T>,
+	input: unknown,
+): { data: T } | { error: string } {
+	const result = schema.safeParse(input);
+	if (result.success) return { data: result.data };
+	const issue = result.error.issues[0]!;
+	const at = issue.path
+		.map((key) =>
+			typeof key === "number" ? `[${key}]` : `.${String(key)}`,
+		)
+		.join("")
+		.replace(/^\./, "");
+	const reason =
+		issue.code === "unrecognized_keys"
+			? `unknown field ${issue.keys.join(", ")}`
+			: issue.message;
+	return { error: at ? `${at} ${reason}` : reason };
+}
 
 /**
  * Reads what it can. A problem never fails the whole file: an unknown field is
- * ignored, and an invalid setting or command is left out. Each problem is added
- * to `problems`.
+ * ignored, an invalid setting is left out, and so is an invalid entry in a list
+ * or map, such as a setup command, while the others still apply. A command
+ * with a field Worky doesn't know is left out too, rather than run without it.
+ * Each problem is added to `problems`.
  */
 export function parseConfig(
 	value: unknown,
 	problems: string[] = [],
 ): ProjectConfig {
-	const config: ProjectConfig = { setup: [] };
 	if (!object(value)) {
 		problems.push("worky.json must contain an object; it was ignored.");
-		return config;
+		return { setup: [] };
 	}
-	// Runs one setting's parser; a failure drops only that setting.
-	const read = (parse: () => void) => {
-		try {
-			parse();
-		} catch (error) {
-			problems.push(
-				`${error instanceof Error ? error.message : String(error)} It was ignored.`,
-			);
-		}
-	};
-	for (const key of Object.keys(value))
-		if (!fields.includes(key))
+	const ignored = (field: string, reason: string) =>
+		problems.push(`${field} was ignored: ${reason}.`);
+	const read: Record<string, unknown> = {};
+	for (const [key, input] of Object.entries(value)) {
+		const field =
+			configSchema.shape[key as keyof typeof configSchema.shape];
+		if (!field) {
 			problems.push(`Unknown field ${key} was ignored.`);
-	if (value.baseBranch !== undefined)
-		read(
-			() => (config.baseBranch = string(value.baseBranch, "baseBranch")),
-		);
-	if (value.remote !== undefined)
-		read(() => (config.remote = string(value.remote, "remote")));
-	if (value.pullRequests !== undefined)
-		read(() => {
-			const pullRequests = value.pullRequests;
-			if (!object(pullRequests))
-				throw new Error("pullRequests must be an object.");
-			for (const key of Object.keys(pullRequests))
-				if (key !== "enabled")
-					problems.push(
-						`Unknown field pullRequests.${key} was ignored.`,
-					);
-			config.pullRequests = {};
-			read(() => {
-				const enabled = pullRequests.enabled;
-				if (enabled === undefined) return;
-				if (typeof enabled !== "boolean")
-					throw new Error("pullRequests.enabled must be a boolean.");
-				config.pullRequests = { enabled };
+			continue;
+		}
+		const schema = field.unwrap();
+		// Lists, maps and pullRequests keep their valid entries.
+		if (schema instanceof z.ZodArray && Array.isArray(input)) {
+			const names = new Set<string>();
+			read[key] = input.flatMap((item, index) => {
+				const result = check(schema.element as z.ZodType, item);
+				if ("error" in result) {
+					ignored(`${key}[${index}]`, result.error);
+					return [];
+				}
+				// Setup and teardown commands need unique names; the first one stays.
+				const name = (result.data as Partial<SetupCommand>).name;
+				if (name !== undefined && names.has(name)) {
+					ignored(`${key}[${index}]`, `duplicate name ${name}`);
+					return [];
+				}
+				if (name !== undefined) names.add(name);
+				return [result.data];
 			});
-		});
-	if (value.setup !== undefined)
-		read(() => (config.setup = parseCommands(value.setup, "setup", read)));
-	if (value.teardown !== undefined)
-		read(
-			() =>
-				(config.teardown = parseCommands(
-					value.teardown,
-					"teardown",
-					read,
-				)),
-		);
-	if (value.issuePatterns !== undefined)
-		read(() => {
-			if (!Array.isArray(value.issuePatterns))
-				throw new Error("issuePatterns must be an array of strings.");
-			config.issuePatterns = [];
-			value.issuePatterns.forEach((pattern, index) =>
-				read(() => {
-					const label = `issuePatterns[${index}]`;
-					string(pattern, label);
-					try {
-						issueRegExp(pattern);
-					} catch {
-						throw new Error(
-							`${label} is not a valid regular expression.`,
-						);
+		} else if (
+			(schema instanceof z.ZodRecord || schema instanceof z.ZodObject) &&
+			object(input)
+		)
+			read[key] = Object.fromEntries(
+				Object.entries(input).flatMap(([name, item]) => {
+					const entry =
+						schema instanceof z.ZodRecord
+							? schema.valueType
+							: schema.shape[name as keyof typeof schema.shape];
+					const label =
+						schema instanceof z.ZodRecord
+							? `${key}["${name}"]`
+							: `${key}.${name}`;
+					if (!entry) {
+						problems.push(`Unknown field ${label} was ignored.`);
+						return [];
 					}
-					config.issuePatterns!.push(pattern);
+					const result = check(entry as z.ZodType, item);
+					if ("data" in result) return [[name, result.data]];
+					ignored(label, result.error);
+					return [];
 				}),
 			);
-		});
-	if (value.reviewTimeHours !== undefined)
-		read(
-			() =>
-				(config.reviewTimeHours = workingHours(
-					value.reviewTimeHours,
-					"reviewTimeHours",
-				)),
-		);
-	if (value.reviewTimeLabels !== undefined)
-		read(() => {
-			const labels = value.reviewTimeLabels;
-			if (config.reviewTimeHours === undefined)
-				throw new Error(
-					"reviewTimeLabels needs a valid reviewTimeHours.",
-				);
-			if (!object(labels))
-				throw new Error(
-					"reviewTimeLabels must map label names to working hours.",
-				);
-			config.reviewTimeLabels = {};
-			for (const [label, hours] of Object.entries(labels))
-				read(
-					() =>
-						(config.reviewTimeLabels![label] = workingHours(
-							hours,
-							`reviewTimeLabels["${label}"]`,
-						)),
-				);
-		});
-	return config;
-}
-
-function workingHours(value: unknown, field: string): number {
-	if (
-		typeof value !== "number" ||
-		!Number.isFinite(value) ||
-		value <= 0 ||
-		value > 1000
-	)
-		throw new Error(`${field} must be a positive number of working hours.`);
-	return value;
-}
-
-/** Valid commands only; an invalid one is left out and the others still run. */
-function parseCommands(
-	value: unknown,
-	field: string,
-	read: (parse: () => void) => void,
-): SetupCommand[] {
-	if (!Array.isArray(value))
-		throw new Error(`${field} must be an array of commands.`);
-	const names = new Set<string>();
-	const commands: SetupCommand[] = [];
-	value.forEach((entry, index) =>
-		read(() => {
-			const label = `${field}[${index}]`;
-			if (!object(entry)) throw new Error(`${label} must be an object.`);
-			const name = string(entry.name, `${label}.name`).trim();
-			if (names.has(name))
-				throw new Error(`Duplicate ${field} command name: ${name}.`);
-			const cwd =
-				entry.cwd === undefined
-					? "."
-					: string(entry.cwd, `${label}.cwd`);
-			// Use portable repository-relative paths, also when this file was written on another OS.
-			if (
-				path.posix.isAbsolute(cwd) ||
-				path.win32.isAbsolute(cwd) ||
-				cwd.includes("\\") ||
-				cwd.split("/").includes("..")
-			)
-				throw new Error(
-					`${label}.cwd must be a relative path inside the worktree.`,
-				);
-			const command = string(entry.command, `${label}.command`);
-			// A field Worky doesn't know may change how the command should run,
-			// such as a misspelled cwd, so the command is left out rather than run.
-			const unknown = Object.keys(entry).find(
-				(key) => !["name", "cwd", "command"].includes(key),
-			);
-			if (unknown)
-				throw new Error(
-					`${label} has unknown field ${unknown}, so it doesn't run.`,
-				);
-			names.add(name);
-			commands.push({ name, cwd, command });
-		}),
-	);
-	return commands;
+		else {
+			const result = check(field as z.ZodType, input);
+			if ("error" in result) ignored(key, result.error);
+			else read[key] = result.data;
+		}
+	}
+	const config = read as Omit<ProjectConfig, "setup"> & {
+		setup?: SetupCommand[];
+		$schema?: string;
+	};
+	if (config.reviewTimeLabels && config.reviewTimeHours === undefined) {
+		ignored("reviewTimeLabels", "it needs a valid reviewTimeHours");
+		delete config.reviewTimeLabels;
+	}
+	const { $schema: _schema, ...rest } = config;
+	return { ...rest, setup: config.setup ?? [] };
 }
 
 type ConfigProblems = (file: string, problems: string[]) => void;

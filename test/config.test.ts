@@ -39,7 +39,11 @@ test("accepts arbitrary commands and defaults cwd; leaves out malformed config a
 	);
 	for (const value of [null, [], "setup"])
 		ignores(value, { setup: [] }, /must contain an object/);
-	ignores({ setup: "bad" }, { setup: [] }, /setup must be an array/);
+	ignores(
+		{ setup: "bad" },
+		{ setup: [] },
+		/setup was ignored: must be a list of commands/,
+	);
 	ignores({ baseBranch: "" }, { setup: [] }, /baseBranch/);
 	ignores(
 		{
@@ -49,7 +53,7 @@ test("accepts arbitrary commands and defaults cwd; leaves out malformed config a
 			],
 		},
 		{ setup: [{ name: "A", cwd: ".", command: "x" }] },
-		/Duplicate setup command name: A/,
+		/setup\[1\] was ignored: duplicate name A/,
 	);
 	for (const cwd of [
 		"/tmp",
@@ -92,9 +96,12 @@ test("an unknown field is ignored and the rest of worky.json still applies", () 
 	assert.equal(commands.problems.length, 2, commands.problems.join("\n"));
 	assert.match(
 		commands.problems[0]!,
-		/teardown\[0\] has unknown field enabled/,
+		/teardown\[0\] was ignored: unknown field enabled/,
 	);
-	assert.match(commands.problems[1]!, /teardown\[1\] has unknown field cdw/);
+	assert.match(
+		commands.problems[1]!,
+		/teardown\[1\] was ignored: unknown field cdw/,
+	);
 	assert.deepEqual(parsed({ $schema: "./schema.json" }).problems, []);
 });
 
@@ -113,12 +120,12 @@ test("a setting with the wrong type is dropped alone; valid settings next to it 
 			setup: [{ name: "Install", cwd: ".", command: "make" }],
 			teardown: [{ name: "Databases", cwd: ".", command: "make down" }],
 		},
-		/reviewTimeLabels must map label names/,
+		/reviewTimeLabels was ignored: must map label names/,
 	);
 	ignores(
 		{ remote: 3, issuePatterns: ["ABC-\\d+"] },
 		{ setup: [], issuePatterns: ["ABC-\\d+"] },
-		/remote must be a nonempty string/,
+		/remote was ignored: must be a nonempty string/,
 	);
 });
 
@@ -144,11 +151,17 @@ test("a bad setup or teardown entry is skipped; the good ones still run", () => 
 		teardown: [{ name: "Databases", cwd: ".", command: "make down" }],
 	});
 	assert.equal(result.problems.length, 3, result.problems.join("\n"));
-	assert.match(result.problems[0]!, /setup\[1\]\.command/);
-	assert.match(result.problems[1]!, /setup\[2\] must be an object/);
+	assert.match(
+		result.problems[0]!,
+		/setup\[1\] was ignored: command must be a nonempty string/,
+	);
+	assert.match(
+		result.problems[1]!,
+		/setup\[2\] was ignored: must be an object/,
+	);
 	assert.match(
 		result.problems[2]!,
-		/teardown\[0\]\.cwd must be a relative path/,
+		/teardown\[0\] was ignored: cwd must be a relative path/,
 	);
 });
 
@@ -167,7 +180,7 @@ test("PR configuration accepts boolean overrides and rejects malformed feature f
 		ignores(
 			{ pullRequests },
 			{ setup: [] },
-			/pullRequests must be an object/,
+			/pullRequests was ignored: must be an object/,
 		);
 	for (const enabled of ["false", 0])
 		ignores(
@@ -178,7 +191,7 @@ test("PR configuration accepts boolean overrides and rejects malformed feature f
 	ignores(
 		{ pullRequests: { typo: false, enabled: false } },
 		{ setup: [], pullRequests: { enabled: false } },
-		/Unknown field pullRequests.typo/,
+		/Unknown field pullRequests\.typo was ignored/,
 	);
 });
 
@@ -325,7 +338,11 @@ test("teardown accepts the same commands as setup and rejects malformed entries"
 			teardown: [{ name: "Databases", cwd: "apps/api", command: "x" }],
 		},
 	);
-	ignores({ teardown: "bad" }, { setup: [] }, /teardown must be an array/);
+	ignores(
+		{ teardown: "bad" },
+		{ setup: [] },
+		/teardown was ignored: must be a list of commands/,
+	);
 	for (const teardown of [
 		[{ name: "A" }],
 		[{ name: "A", cwd: "../other", command: "x" }],
@@ -339,7 +356,7 @@ test("teardown accepts the same commands as setup and rejects malformed entries"
 			],
 		},
 		{ setup: [], teardown: [{ name: "A", cwd: ".", command: "x" }] },
-		/Duplicate teardown command name/,
+		/teardown\[1\] was ignored: duplicate name A/,
 	);
 });
 
@@ -399,7 +416,7 @@ test("reviewTimeLabels maps labels to working hours", () => {
 	ignores(
 		{ reviewTimeLabels: { Urgent: 4 } },
 		{ setup: [] },
-		/needs a valid reviewTimeHours/,
+		/reviewTimeLabels was ignored: it needs a valid reviewTimeHours/,
 	);
 	for (const reviewTimeLabels of [[4], "Urgent"])
 		ignores(
