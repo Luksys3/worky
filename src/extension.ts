@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { git, matchesPullRequest, parseWorktrees, Worktrees } from "./git";
 import { ChangeCounter } from "./change-counts";
-import { findIssueKey, readConfig } from "./config";
+import { findIssueKey, onConfigProblems, readConfig } from "./config";
 import { canonicalPath, expandHome, isWithinDirectory } from "./paths";
 import { GitHubClient } from "./github";
 import { message, PullRequest, Worktree } from "./model";
@@ -76,6 +76,21 @@ export class Worky implements vscode.Disposable {
 		[];
 
 	constructor() {
+		// worky.json problems never stop Worky; say what was ignored, once per change to the file.
+		onConfigProblems((file, problems) => {
+			for (const problem of problems)
+				this.log.appendLine(`${file}: ${problem}`);
+			this.notifications.show(
+				`Worky ignored ${problems.length === 1 ? "a problem" : `${problems.length} problems`} in ${file}: ${problems.join(" ")}`,
+				"warning",
+				{
+					command: "vscode.open",
+					title: "Open worky.json",
+					arguments: [vscode.Uri.file(file)],
+				},
+			);
+		});
+		this.disposables.push({ dispose: () => onConfigProblems(undefined) });
 		const worktrees = vscode.window.createTreeView("worky.worktrees", {
 			treeDataProvider: this.worktreeView,
 		});

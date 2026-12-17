@@ -46,78 +46,130 @@ function string(value: unknown, field: string): string {
 	return value;
 }
 
-export function parseConfig(value: unknown): ProjectConfig {
-	if (!object(value)) throw new Error("worky.json must contain an object.");
-	for (const key of Object.keys(value)) {
-		if (
-			![
-				"$schema",
-				"baseBranch",
-				"remote",
-				"pullRequests",
-				"setup",
-				"teardown",
-				"issuePatterns",
-				"reviewTimeHours",
-				"reviewTimeLabels",
-			].includes(key)
-		)
-			throw new Error(`Unknown worky.json field: ${key}.`);
-	}
+const fields = [
+	"$schema",
+	"baseBranch",
+	"remote",
+	"pullRequests",
+	"setup",
+	"teardown",
+	"issuePatterns",
+	"reviewTimeHours",
+	"reviewTimeLabels",
+];
+
+/**
+ * Reads what it can. A problem never fails the whole file: an unknown field is
+ * ignored, and an invalid setting or command is left out. Each problem is added
+ * to `problems`.
+ */
+export function parseConfig(
+	value: unknown,
+	problems: string[] = [],
+): ProjectConfig {
 	const config: ProjectConfig = { setup: [] };
-	if (value.baseBranch !== undefined)
-		config.baseBranch = string(value.baseBranch, "baseBranch");
-	if (value.remote !== undefined)
-		config.remote = string(value.remote, "remote");
-	if (value.pullRequests !== undefined) {
-		if (!object(value.pullRequests))
-			throw new Error("pullRequests must be an object.");
-		for (const key of Object.keys(value.pullRequests)) {
-			if (key !== "enabled")
-				throw new Error(`Unknown pullRequests field: ${key}.`);
-		}
-		const enabled = value.pullRequests.enabled;
-		if (enabled !== undefined && typeof enabled !== "boolean")
-			throw new Error("pullRequests.enabled must be a boolean.");
-		config.pullRequests = enabled === undefined ? {} : { enabled };
+	if (!object(value)) {
+		problems.push("worky.json must contain an object; it was ignored.");
+		return config;
 	}
-	if (value.setup !== undefined)
-		config.setup = parseCommands(value.setup, "setup");
-	if (value.teardown !== undefined)
-		config.teardown = parseCommands(value.teardown, "teardown");
-	if (value.issuePatterns !== undefined) {
-		if (!Array.isArray(value.issuePatterns))
-			throw new Error("issuePatterns must be an array of strings.");
-		config.issuePatterns = value.issuePatterns.map((pattern, index) => {
-			const label = `issuePatterns[${index}]`;
-			string(pattern, label);
-			try {
-				issueRegExp(pattern);
-			} catch {
-				throw new Error(`${label} is not a valid regular expression.`);
-			}
-			return pattern;
-		});
-	}
-	if (value.reviewTimeHours !== undefined)
-		config.reviewTimeHours = workingHours(
-			value.reviewTimeHours,
-			"reviewTimeHours",
-		);
-	if (value.reviewTimeLabels !== undefined) {
-		if (config.reviewTimeHours === undefined)
-			throw new Error("reviewTimeLabels needs reviewTimeHours.");
-		if (!object(value.reviewTimeLabels))
-			throw new Error(
-				"reviewTimeLabels must map label names to working hours.",
+	// Runs one setting's parser; a failure drops only that setting.
+	const read = (parse: () => void) => {
+		try {
+			parse();
+		} catch (error) {
+			problems.push(
+				`${error instanceof Error ? error.message : String(error)} It was ignored.`,
 			);
-		config.reviewTimeLabels = Object.fromEntries(
-			Object.entries(value.reviewTimeLabels).map(([label, hours]) => [
-				label,
-				workingHours(hours, `reviewTimeLabels["${label}"]`),
-			]),
+		}
+	};
+	for (const key of Object.keys(value))
+		if (!fields.includes(key))
+			problems.push(`Unknown field ${key} was ignored.`);
+	if (value.baseBranch !== undefined)
+		read(
+			() => (config.baseBranch = string(value.baseBranch, "baseBranch")),
 		);
-	}
+	if (value.remote !== undefined)
+		read(() => (config.remote = string(value.remote, "remote")));
+	if (value.pullRequests !== undefined)
+		read(() => {
+			const pullRequests = value.pullRequests;
+			if (!object(pullRequests))
+				throw new Error("pullRequests must be an object.");
+			for (const key of Object.keys(pullRequests))
+				if (key !== "enabled")
+					problems.push(
+						`Unknown field pullRequests.${key} was ignored.`,
+					);
+			config.pullRequests = {};
+			read(() => {
+				const enabled = pullRequests.enabled;
+				if (enabled === undefined) return;
+				if (typeof enabled !== "boolean")
+					throw new Error("pullRequests.enabled must be a boolean.");
+				config.pullRequests = { enabled };
+			});
+		});
+	if (value.setup !== undefined)
+		read(() => (config.setup = parseCommands(value.setup, "setup", read)));
+	if (value.teardown !== undefined)
+		read(
+			() =>
+				(config.teardown = parseCommands(
+					value.teardown,
+					"teardown",
+					read,
+				)),
+		);
+	if (value.issuePatterns !== undefined)
+		read(() => {
+			if (!Array.isArray(value.issuePatterns))
+				throw new Error("issuePatterns must be an array of strings.");
+			config.issuePatterns = [];
+			value.issuePatterns.forEach((pattern, index) =>
+				read(() => {
+					const label = `issuePatterns[${index}]`;
+					string(pattern, label);
+					try {
+						issueRegExp(pattern);
+					} catch {
+						throw new Error(
+							`${label} is not a valid regular expression.`,
+						);
+					}
+					config.issuePatterns!.push(pattern);
+				}),
+			);
+		});
+	if (value.reviewTimeHours !== undefined)
+		read(
+			() =>
+				(config.reviewTimeHours = workingHours(
+					value.reviewTimeHours,
+					"reviewTimeHours",
+				)),
+		);
+	if (value.reviewTimeLabels !== undefined)
+		read(() => {
+			const labels = value.reviewTimeLabels;
+			if (config.reviewTimeHours === undefined)
+				throw new Error(
+					"reviewTimeLabels needs a valid reviewTimeHours.",
+				);
+			if (!object(labels))
+				throw new Error(
+					"reviewTimeLabels must map label names to working hours.",
+				);
+			config.reviewTimeLabels = {};
+			for (const [label, hours] of Object.entries(labels))
+				read(
+					() =>
+						(config.reviewTimeLabels![label] = workingHours(
+							hours,
+							`reviewTimeLabels["${label}"]`,
+						)),
+				);
+		});
 	return config;
 }
 
@@ -132,53 +184,98 @@ function workingHours(value: unknown, field: string): number {
 	return value;
 }
 
-function parseCommands(value: unknown, field: string): SetupCommand[] {
+/** Valid commands only; an invalid one is left out and the others still run. */
+function parseCommands(
+	value: unknown,
+	field: string,
+	read: (parse: () => void) => void,
+): SetupCommand[] {
 	if (!Array.isArray(value))
 		throw new Error(`${field} must be an array of commands.`);
 	const names = new Set<string>();
-	return value.map((entry, index) => {
-		const label = `${field}[${index}]`;
-		if (!object(entry)) throw new Error(`${label} must be an object.`);
-		for (const key of Object.keys(entry)) {
-			if (!["name", "cwd", "command"].includes(key))
-				throw new Error(`Unknown ${label} field: ${key}.`);
-		}
-		const name = string(entry.name, `${label}.name`).trim();
-		if (names.has(name))
-			throw new Error(`Duplicate ${field} command name: ${name}.`);
-		names.add(name);
-		const cwd =
-			entry.cwd === undefined ? "." : string(entry.cwd, `${label}.cwd`);
-		// Use portable repository-relative paths, also when this file was written on another OS.
-		if (
-			path.posix.isAbsolute(cwd) ||
-			path.win32.isAbsolute(cwd) ||
-			cwd.includes("\\") ||
-			cwd.split("/").includes("..")
-		) {
-			throw new Error(
-				`${label}.cwd must be a relative path inside the worktree.`,
-			);
-		}
-		return {
-			name,
-			cwd,
-			command: string(entry.command, `${label}.command`),
-		};
-	});
+	const commands: SetupCommand[] = [];
+	value.forEach((entry, index) =>
+		read(() => {
+			const label = `${field}[${index}]`;
+			if (!object(entry)) throw new Error(`${label} must be an object.`);
+			const name = string(entry.name, `${label}.name`).trim();
+			if (names.has(name))
+				throw new Error(`Duplicate ${field} command name: ${name}.`);
+			const cwd =
+				entry.cwd === undefined
+					? "."
+					: string(entry.cwd, `${label}.cwd`);
+			// Use portable repository-relative paths, also when this file was written on another OS.
+			if (
+				path.posix.isAbsolute(cwd) ||
+				path.win32.isAbsolute(cwd) ||
+				cwd.includes("\\") ||
+				cwd.split("/").includes("..")
+			)
+				throw new Error(
+					`${label}.cwd must be a relative path inside the worktree.`,
+				);
+			const command = string(entry.command, `${label}.command`);
+			// Reported only for commands that run, so a left-out one is reported once.
+			for (const key of Object.keys(entry))
+				if (!["name", "cwd", "command"].includes(key))
+					read(() => {
+						throw new Error(`Unknown field ${label}.${key}.`);
+					});
+			names.add(name);
+			commands.push({ name, cwd, command });
+		}),
+	);
+	return commands;
 }
 
+type ConfigProblems = (file: string, problems: string[]) => void;
+let reportProblems: ConfigProblems | undefined;
+/** Content of each worky.json last reported, so a problem is reported once per change. */
+const reported = new Map<string, string>();
+
+/** Receives each worky.json's problems, once per change to the file. */
+export function onConfigProblems(handler: ConfigProblems | undefined): void {
+	reportProblems = handler;
+	reported.clear();
+}
+
+/** Never fails: an unreadable or invalid worky.json counts as no configuration. */
 export async function readConfig(root: string): Promise<ProjectConfig> {
 	const filename = path.join(root, "worky.json");
+	let text: string;
 	try {
-		return parseConfig(JSON.parse(await fs.readFile(filename, "utf8")));
+		text = await fs.readFile(filename, "utf8");
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT")
 			return { setup: [] };
-		throw new Error(
-			`Cannot load ${filename}: ${error instanceof Error ? error.message : String(error)}`,
+		report(filename, `\0${message(error)}`, [
+			`Cannot read it, so it was ignored: ${message(error)}`,
+		]);
+		return { setup: [] };
+	}
+	const problems: string[] = [];
+	let config: ProjectConfig;
+	try {
+		config = parseConfig(JSON.parse(text), problems);
+	} catch (error) {
+		config = { setup: [] };
+		problems.push(
+			`It is not valid JSON, so it was ignored: ${message(error)}`,
 		);
 	}
+	report(filename, text, problems);
+	return config;
+}
+
+function report(file: string, content: string, problems: string[]): void {
+	if (reported.get(file) === content) return;
+	reported.set(file, content);
+	if (problems.length) reportProblems?.(file, problems);
+}
+
+function message(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
 }
 
 export async function commandDirectory(

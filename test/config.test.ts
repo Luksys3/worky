@@ -8,33 +8,49 @@ import {
 	readConfig,
 	commandDirectory,
 	findIssueKey,
+	onConfigProblems,
 } from "../src/config";
 import { git, Worktrees } from "../src/git";
 import { fixture } from "./fixture";
 
-test("accepts arbitrary commands and defaults cwd; rejects malformed config and escaping paths", () => {
+/** Parses like Worky does, also returning what was ignored. */
+function parsed(value: unknown) {
+	const problems: string[] = [];
+	return { config: parseConfig(value, problems), problems };
+}
+
+/** Asserts that `value` parses to `config` and that one problem matches `problem`. */
+function ignores(value: unknown, config: object, problem: RegExp) {
+	const result = parsed(value);
+	assert.deepEqual(result.config, config);
+	assert.equal(result.problems.length, 1, result.problems.join("\n"));
+	assert.match(result.problems[0]!, problem);
+}
+
+test("accepts arbitrary commands and defaults cwd; leaves out malformed config and escaping paths", () => {
 	assert.deepEqual(
-		parseConfig({ setup: [{ name: "API", command: "make prepare" }] }),
+		parsed({ setup: [{ name: "API", command: "make prepare" }] }),
 		{
-			setup: [{ name: "API", command: "make prepare", cwd: "." }],
+			config: {
+				setup: [{ name: "API", command: "make prepare", cwd: "." }],
+			},
+			problems: [],
 		},
 	);
-	for (const value of [
-		null,
-		[],
-		{ steup: [] },
-		{ setup: "bad" },
-		{ setup: [{ name: "API" }] },
+	for (const value of [null, [], "setup"])
+		ignores(value, { setup: [] }, /must contain an object/);
+	ignores({ setup: "bad" }, { setup: [] }, /setup must be an array/);
+	ignores({ baseBranch: "" }, { setup: [] }, /baseBranch/);
+	ignores(
 		{
 			setup: [
 				{ name: "A", command: "x" },
 				{ name: "A", command: "y" },
 			],
 		},
-		{ baseBranch: "" },
-	]) {
-		assert.throws(() => parseConfig(value));
-	}
+		{ setup: [{ name: "A", cwd: ".", command: "x" }] },
+		/Duplicate setup command name: A/,
+	);
 	for (const cwd of [
 		"/tmp",
 		"../other",
@@ -42,13 +58,84 @@ test("accepts arbitrary commands and defaults cwd; rejects malformed config and 
 		"C:\\temp",
 		"\\\\server\\share",
 		"a\\b",
-	]) {
-		assert.throws(
-			() =>
-				parseConfig({ setup: [{ name: "API", cwd, command: "make" }] }),
+	])
+		ignores(
+			{ setup: [{ name: "API", cwd, command: "make" }] },
+			{ setup: [] },
 			/relative path/,
 		);
-	}
+});
+
+test("an unknown field is ignored and the rest of worky.json still applies", () => {
+	ignores(
+		{
+			futureFeature: true,
+			baseBranch: "main",
+			setup: [{ name: "A", command: "x" }],
+		},
+		{ baseBranch: "main", setup: [{ name: "A", cwd: ".", command: "x" }] },
+		/Unknown field futureFeature was ignored/,
+	);
+	ignores(
+		{ setup: [{ name: "A", command: "x", when: "always" }] },
+		{ setup: [{ name: "A", cwd: ".", command: "x" }] },
+		/Unknown field setup\[0\]\.when/,
+	);
+	assert.deepEqual(parsed({ $schema: "./schema.json" }).problems, []);
+});
+
+test("a setting with the wrong type is dropped alone; valid settings next to it still apply", () => {
+	ignores(
+		{
+			baseBranch: "main",
+			reviewTimeHours: 8,
+			reviewTimeLabels: "Urgent",
+			setup: [{ name: "Install", command: "make" }],
+			teardown: [{ name: "Databases", command: "make down" }],
+		},
+		{
+			baseBranch: "main",
+			reviewTimeHours: 8,
+			setup: [{ name: "Install", cwd: ".", command: "make" }],
+			teardown: [{ name: "Databases", cwd: ".", command: "make down" }],
+		},
+		/reviewTimeLabels must map label names/,
+	);
+	ignores(
+		{ remote: 3, issuePatterns: ["ABC-\\d+"] },
+		{ setup: [], issuePatterns: ["ABC-\\d+"] },
+		/remote must be a nonempty string/,
+	);
+});
+
+test("a bad setup or teardown entry is skipped; the good ones still run", () => {
+	const value = {
+		setup: [
+			{ name: "Install", command: "make" },
+			{ name: "Broken" },
+			"not a command",
+			{ name: "Seed", cwd: "apps/api", command: "make seed" },
+		],
+		teardown: [
+			{ name: "Escapes", cwd: "../other", command: "rm -rf data" },
+			{ name: "Databases", command: "make down" },
+		],
+	};
+	const result = parsed(value);
+	assert.deepEqual(result.config, {
+		setup: [
+			{ name: "Install", cwd: ".", command: "make" },
+			{ name: "Seed", cwd: "apps/api", command: "make seed" },
+		],
+		teardown: [{ name: "Databases", cwd: ".", command: "make down" }],
+	});
+	assert.equal(result.problems.length, 3, result.problems.join("\n"));
+	assert.match(result.problems[0]!, /setup\[1\]\.command/);
+	assert.match(result.problems[1]!, /setup\[2\] must be an object/);
+	assert.match(
+		result.problems[2]!,
+		/teardown\[0\]\.cwd must be a relative path/,
+	);
 });
 
 test("PR configuration accepts boolean overrides and rejects malformed feature flags", () => {
@@ -62,19 +149,26 @@ test("PR configuration accepts boolean overrides and rejects malformed feature f
 		setup: [],
 		pullRequests: {},
 	});
-	for (const pullRequests of [
-		false,
-		null,
-		[],
-		{ enabled: "false" },
-		{ enabled: 0 },
-		{ typo: false },
-	]) {
-		assert.throws(() => parseConfig({ pullRequests }), /pullRequests/);
-	}
+	for (const pullRequests of [false, null, []])
+		ignores(
+			{ pullRequests },
+			{ setup: [] },
+			/pullRequests must be an object/,
+		);
+	for (const enabled of ["false", 0])
+		ignores(
+			{ pullRequests: { enabled } },
+			{ setup: [], pullRequests: {} },
+			/pullRequests.enabled/,
+		);
+	ignores(
+		{ pullRequests: { typo: false, enabled: false } },
+		{ setup: [], pullRequests: { enabled: false } },
+		/Unknown field pullRequests.typo/,
+	);
 });
 
-test("missing config skips setup; explicit config is used; invalid config fails", async (t) => {
+test("missing config skips setup; explicit config is used; invalid JSON counts as no config", async (t) => {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), "worky-config-"));
 	t.after(() => fs.rm(root, { recursive: true, force: true }));
 	assert.deepEqual(await readConfig(root), { setup: [] });
@@ -96,8 +190,27 @@ test("missing config skips setup; explicit config is used; invalid config fails"
 		baseBranch: "main",
 		setup: [{ name: "API", cwd: ".", command: "make setup" }],
 	});
+	const reports: string[][] = [];
+	onConfigProblems((file, problems) => {
+		assert.equal(file, path.join(root, "worky.json"));
+		reports.push(problems);
+	});
+	t.after(() => onConfigProblems(undefined));
 	await fs.writeFile(path.join(root, "worky.json"), "{bad");
-	await assert.rejects(readConfig(root), /Cannot load.*worky.json/);
+	assert.deepEqual(await readConfig(root), { setup: [] });
+	assert.deepEqual(await readConfig(root), { setup: [] });
+	// Reported once, not on every read.
+	assert.equal(reports.length, 1);
+	assert.match(reports[0]![0]!, /not valid JSON/);
+	await fs.writeFile(
+		path.join(root, "worky.json"),
+		JSON.stringify({ baseBranch: "main", typo: 1 }),
+	);
+	assert.deepEqual(await readConfig(root), { baseBranch: "main", setup: [] });
+	await readConfig(root);
+	// Reported again once the file changes.
+	assert.equal(reports.length, 2);
+	assert.match(reports[1]![0]!, /Unknown field typo/);
 	await fs.symlink(path.dirname(root), path.join(root, "outside"));
 	await assert.rejects(
 		commandDirectory(root, "outside"),
@@ -146,8 +259,8 @@ test("setup comes from the destination branch, including absent and invalid conf
 		true,
 		"checkout remains usable when its setup config is invalid",
 	);
-	assert.equal(invalid.worktree.state?.setup.status, "failed");
-	assert.match(invalid.notice!, /worky.json/);
+	// Invalid JSON counts as no config, so there is nothing to set up.
+	assert.equal(invalid.worktree.state?.setup.status, "skipped");
 	// Uncommitted configuration in the main checkout is never copied to a new worktree.
 	await fs.writeFile(
 		path.join(f.repository, "worky.json"),
@@ -184,17 +297,22 @@ test("teardown accepts the same commands as setup and rejects malformed entries"
 			teardown: [{ name: "Databases", cwd: "apps/api", command: "x" }],
 		},
 	);
+	ignores({ teardown: "bad" }, { setup: [] }, /teardown must be an array/);
 	for (const teardown of [
-		"bad",
 		[{ name: "A" }],
 		[{ name: "A", cwd: "../other", command: "x" }],
-		[
-			{ name: "A", command: "x" },
-			{ name: "A", command: "y" },
-		],
-	]) {
-		assert.throws(() => parseConfig({ teardown }));
-	}
+	])
+		ignores({ teardown }, { setup: [], teardown: [] }, /teardown\[0\]/);
+	ignores(
+		{
+			teardown: [
+				{ name: "A", command: "x" },
+				{ name: "A", command: "y" },
+			],
+		},
+		{ setup: [], teardown: [{ name: "A", cwd: ".", command: "x" }] },
+		/Duplicate teardown command name/,
+	);
 });
 
 test("issue keys name branches: earliest whole-word match, case-insensitive, in upper case", () => {
@@ -220,8 +338,13 @@ test("issue keys name branches: earliest whole-word match, case-insensitive, in 
 		setup: [],
 		issuePatterns: [],
 	});
-	for (const issuePatterns of ["PLAN-\\d+", [""], [3], ["("]])
-		assert.throws(() => parseConfig({ issuePatterns }), /issuePatterns/);
+	ignores({ issuePatterns: "PLAN-\\d+" }, { setup: [] }, /issuePatterns/);
+	for (const pattern of ["", 3, "("])
+		ignores(
+			{ issuePatterns: [pattern, "ABC-\\d+"] },
+			{ setup: [], issuePatterns: ["ABC-\\d+"] },
+			/issuePatterns\[0\]/,
+		);
 });
 
 test("reviewTimeHours is a positive number of working hours", () => {
@@ -230,10 +353,7 @@ test("reviewTimeHours is a positive number of working hours", () => {
 		reviewTimeHours: 8,
 	});
 	for (const reviewTimeHours of [0, -1, "8", Infinity, 1001])
-		assert.throws(
-			() => parseConfig({ reviewTimeHours }),
-			/reviewTimeHours/,
-		);
+		ignores({ reviewTimeHours }, { setup: [] }, /reviewTimeHours/);
 });
 
 test("reviewTimeLabels maps labels to working hours", () => {
@@ -248,18 +368,28 @@ test("reviewTimeLabels maps labels to working hours", () => {
 			reviewTimeLabels: { "U0 (Critical)": 1, "U1 (Urgent)": 4 },
 		},
 	);
-	assert.throws(
-		() => parseConfig({ reviewTimeLabels: { Urgent: 4 } }),
-		/needs reviewTimeHours/,
+	ignores(
+		{ reviewTimeLabels: { Urgent: 4 } },
+		{ setup: [] },
+		/needs a valid reviewTimeHours/,
 	);
-	for (const reviewTimeLabels of [
-		[4],
-		"Urgent",
-		{ Urgent: 0 },
-		{ Urgent: "4" },
-	])
-		assert.throws(
-			() => parseConfig({ reviewTimeHours: 8, reviewTimeLabels }),
+	for (const reviewTimeLabels of [[4], "Urgent"])
+		ignores(
+			{ reviewTimeHours: 8, reviewTimeLabels },
+			{ setup: [], reviewTimeHours: 8 },
 			/reviewTimeLabels/,
+		);
+	for (const hours of [0, "4"])
+		ignores(
+			{
+				reviewTimeHours: 8,
+				reviewTimeLabels: { Urgent: hours, Critical: 1 },
+			},
+			{
+				setup: [],
+				reviewTimeHours: 8,
+				reviewTimeLabels: { Critical: 1 },
+			},
+			/reviewTimeLabels\["Urgent"\]/,
 		);
 });
