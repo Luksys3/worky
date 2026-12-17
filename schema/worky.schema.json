@@ -3,6 +3,9 @@
 	"title": "Worky repository configuration",
 	"type": "object",
 	"additionalProperties": false,
+	"dependencies": {
+		"reviewTimeLabels": ["reviewTimeHours"]
+	},
 	"properties": {
 		"$schema": {
 			"type": "string"
@@ -84,6 +87,15 @@
 			"exclusiveMinimum": 0,
 			"maximum": 1000,
 			"description": "Working hours a reviewer has to submit a review. The PR list counts down from the latest direct request for your review, or from marking the PR ready, within your worky.reviews.workingHours. Omit to hide review time."
+		},
+		"reviewTimeLabels": {
+			"type": "object",
+			"description": "Review times for PRs with these labels, in working hours, such as {\"Urgent\": 4}. Label names match case-insensitively; with several, the shortest applies. Other PRs use reviewTimeHours, which must be set.",
+			"additionalProperties": {
+				"type": "number",
+				"exclusiveMinimum": 0,
+				"maximum": 1000
+			}
 		},
 		"pullRequests": {
 			"type": "object",

@@ -8,6 +8,7 @@ interface GitHubPull {
 	html_url: string;
 	user: { login: string } | null;
 	draft: boolean;
+	labels?: { name: string }[];
 	updated_at?: string;
 	requested_reviewers?: { login: string }[];
 	head: { ref: string; sha: string; repo: { full_name: string } | null };
@@ -224,6 +225,7 @@ export class GitHubClient {
 				headSha: pr.head.sha,
 				repository,
 				reviewRequested: requested.has(pr.number),
+				labels: (pr.labels ?? []).map((label) => label.name),
 				...(starts.get(pr.number)
 					? { reviewClockStart: starts.get(pr.number) }
 					: {}),

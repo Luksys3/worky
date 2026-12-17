@@ -5,6 +5,7 @@ import {
 	formatDuration,
 	parseWorkingHours,
 	reviewDueAt,
+	reviewHours,
 	reviewStatus,
 	validTimeZone,
 	workingTimeBetween,
@@ -147,4 +148,24 @@ test("review time ending with a working day is overdue without a made-up amount 
 		).label,
 		"Overdue by 30m",
 	);
+});
+
+test("a PR's labels pick its review time, the shortest when several match", () => {
+	const clock = {
+		hours: 8,
+		labels: { "U0 (Critical)": 1, "U1 (Urgent)": 4, Low: 40 },
+	};
+	assert.deepEqual(reviewHours([], clock), { hours: 8 });
+	assert.deepEqual(reviewHours(["bug"], clock), { hours: 8 });
+	assert.deepEqual(reviewHours(["u1 (urgent)"], clock), {
+		hours: 4,
+		label: "U1 (Urgent)",
+	});
+	assert.deepEqual(reviewHours(["U1 (Urgent)", "U0 (Critical)"], clock), {
+		hours: 1,
+		label: "U0 (Critical)",
+	});
+	// A label may also allow more time than the default.
+	assert.deepEqual(reviewHours(["Low"], clock), { hours: 40, label: "Low" });
+	assert.deepEqual(reviewHours(["U1 (Urgent)"], { hours: 8 }), { hours: 8 });
 });

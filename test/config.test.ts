@@ -235,3 +235,31 @@ test("reviewTimeHours is a positive number of working hours", () => {
 			/reviewTimeHours/,
 		);
 });
+
+test("reviewTimeLabels maps labels to working hours", () => {
+	assert.deepEqual(
+		parseConfig({
+			reviewTimeHours: 8,
+			reviewTimeLabels: { "U0 (Critical)": 1, "U1 (Urgent)": 4 },
+		}),
+		{
+			setup: [],
+			reviewTimeHours: 8,
+			reviewTimeLabels: { "U0 (Critical)": 1, "U1 (Urgent)": 4 },
+		},
+	);
+	assert.throws(
+		() => parseConfig({ reviewTimeLabels: { Urgent: 4 } }),
+		/needs reviewTimeHours/,
+	);
+	for (const reviewTimeLabels of [
+		[4],
+		"Urgent",
+		{ Urgent: 0 },
+		{ Urgent: "4" },
+	])
+		assert.throws(
+			() => parseConfig({ reviewTimeHours: 8, reviewTimeLabels }),
+			/reviewTimeLabels/,
+		);
+});
