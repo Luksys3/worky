@@ -1064,10 +1064,13 @@ export class Worktrees {
 					);
 			// Only after the checks, so teardown never removes the data of a worktree that stays.
 			await beforeRemove?.(item.path);
+			// Git deletes the checkout file by file and its metadata last, so killing it
+			// midway leaves a registered worktree with some tracked files missing. Allow
+			// enough time for a large node_modules.
 			await git(
 				this.config.repositoryPath,
 				["worktree", "remove", "--", item.path],
-				120_000,
+				5 * 60_000,
 			);
 			await this.state.delete(item.path);
 		});
