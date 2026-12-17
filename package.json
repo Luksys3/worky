@@ -67,7 +67,7 @@
 		"commands": [
 			{
 				"command": "worky.duplicate",
-				"title": "Duplicate Worktree\u2026",
+				"title": "Duplicate Worktree…",
 				"category": "Worky",
 				"icon": "$(copy)"
 			},
@@ -79,7 +79,7 @@
 			},
 			{
 				"command": "worky.goTo",
-				"title": "Go to Worktree or Pull Request\u2026",
+				"title": "Go to Worktree or Pull Request…",
 				"category": "Worky",
 				"icon": "$(search)"
 			},
@@ -198,7 +198,7 @@
 			},
 			{
 				"command": "worky.currentWorktreeBusy",
-				"title": "Working on Current Worktree\u2026",
+				"title": "Working on Current Worktree…",
 				"category": "Worky",
 				"icon": "$(loading~spin)",
 				"enablement": "false"
@@ -265,7 +265,7 @@
 			},
 			{
 				"command": "worky.switchRepository",
-				"title": "Switch Repository\u2026",
+				"title": "Switch Repository…",
 				"category": "Worky",
 				"icon": "$(search)"
 			},
@@ -764,7 +764,8 @@
 	"scripts": {
 		"format": "prettier --write .",
 		"format:check": "prettier --check .",
-		"build": "node esbuild.mjs",
+		"build": "tsx scripts/schema.ts && node esbuild.mjs",
+		"schema": "tsx scripts/schema.ts",
 		"watch": "node esbuild.mjs --watch",
 		"typecheck": "tsc --noEmit",
 		"test": "tsx --test test/*.test.ts",
@@ -785,6 +786,7 @@
 		"typescript": "^7.0.2"
 	},
 	"dependencies": {
-		"ws": "^8.22.0"
+		"ws": "^8.22.0",
+		"zod": "^4.6.7"
 	}
 }

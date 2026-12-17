@@ -17,13 +17,8 @@ export async function runTeardown(
 	worktreePath: string,
 	log: (line: string) => void,
 ): Promise<void> {
-	let commands;
-	try {
-		commands = (await readConfig(worktreePath)).teardown ?? [];
-	} catch (error) {
-		log(`Teardown: ${message(error)}`);
-		throw new TeardownError("Teardown could not read worky.json", error);
-	}
+	// readConfig never fails; an invalid entry is left out and the others still run.
+	const commands = (await readConfig(worktreePath)).teardown ?? [];
 	for (const { name, cwd, command } of commands) {
 		log(`Teardown "${name}": ${command}`);
 		let exitCode: number | null;

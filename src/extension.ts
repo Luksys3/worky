@@ -4,7 +4,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { git, matchesPullRequest, parseWorktrees, Worktrees } from "./git";
 import { ChangeCounter } from "./change-counts";
-import { findIssueKey, readConfig } from "./config";
+import {
+	findIssueKey,
+	onConfigProblems,
+	ProjectConfig,
+	readConfig,
+} from "./config";
 import { canonicalPath, expandHome, isWithinDirectory } from "./paths";
 import { GitHubClient } from "./github";
 import { message, PullRequest, Worktree } from "./model";
@@ -60,6 +65,7 @@ export class Worky implements vscode.Disposable {
 	private startingTask = false;
 	private rescanStatus = false;
 	private reviewClockError?: string;
+	private ignoredRemote?: string;
 	private counter?: ChangeCounter;
 	private countsTimer?: ReturnType<typeof setTimeout>;
 	// Deletions run one at a time: each can spend minutes removing node_modules, and
@@ -76,6 +82,20 @@ export class Worky implements vscode.Disposable {
 		[];
 
 	constructor() {
+		// worky.json problems never stop Worky; say what was ignored, once per change to the file.
+		onConfigProblems((file, problems) =>
+			// Notifications.show also writes the full message to the Worky log.
+			this.notifications.show(
+				`Worky ignored ${problems.length === 1 ? "a problem" : `${problems.length} problems`} in ${file}: ${problems.join(" ")}`,
+				"warning",
+				{
+					command: "vscode.open",
+					title: "Open worky.json",
+					arguments: [vscode.Uri.file(file)],
+				},
+			),
+		);
+		this.disposables.push({ dispose: () => onConfigProblems(undefined) });
 		const worktrees = vscode.window.createTreeView("worky.worktrees", {
 			treeDataProvider: this.worktreeView,
 		});
@@ -323,6 +343,30 @@ export class Worky implements vscode.Disposable {
 		this.notifications.show(`Worky: ${message(error)}`, "error");
 	}
 
+	/** worky.json's remote, unless the repository has no such remote: then Worky finds one itself. */
+	private async projectRemote(
+		repositoryPath: string,
+		project: ProjectConfig,
+	): Promise<string> {
+		const remote = project.remote;
+		const remotes = remote
+			? (await git(repositoryPath, ["remote"]))
+					.split("\n")
+					.map((name) => name.trim())
+			: [];
+		const missing =
+			remote && !remotes.includes(remote) ? remote : undefined;
+		// Like other worky.json problems: reported again once the configuration changes.
+		const key = missing && JSON.stringify(project);
+		if (key && key !== this.ignoredRemote)
+			this.notifications.show(
+				`Worky ignored remote “${missing}” in worky.json: the repository has no such Git remote.`,
+				"warning",
+			);
+		this.ignoredRemote = key;
+		return missing ? "" : (remote ?? "");
+	}
+
 	/** Review time needs the repository's policy and the user's working hours. */
 	private updateReviewClock(
 		hours: number | undefined,
@@ -484,6 +528,9 @@ export class Worky implements vscode.Disposable {
 					]),
 				)[0]?.path ?? repositoryPath;
 			const worktreesPath = config.get<string>("worktreesPath");
+			const remote =
+				config.get<string>("remote") ||
+				(await this.projectRemote(repositoryPath, project));
 			const values = {
 				repositoryPath,
 				worktreesPath: worktreesPath
@@ -497,7 +544,7 @@ export class Worky implements vscode.Disposable {
 					config.get<string>("baseBranch") ||
 					project.baseBranch ||
 					"",
-				remote: config.get<string>("remote") || project.remote || "",
+				remote,
 			};
 			const key = JSON.stringify({
 				...values,

@@ -57,6 +57,8 @@ Setup commands run at the same time, each in its own terminal. Add `cwd` to run 
 
 Configuration comes from the open checkout. New worktrees run setup from their own `worky.json`; without it, no setup runs. Omit `baseBranch` to use the remote default branch.
 
+A problem in `worky.json` never stops Worky. It ignores an unknown field, a setting with an invalid value, or a remote the repository doesn't have, and uses everything else. A setup or teardown command that isn't valid, or has a field Worky doesn't know, is skipped, and the other commands still run. A file that isn't valid JSON counts as no `worky.json`. Worky says what it ignored in the Worky log and the status bar, once each time the file changes.
+
 Add `teardown` commands to clean up before Worky deletes a worktree, such as dropping its databases:
 
 ```json
