@@ -4,7 +4,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { git, matchesPullRequest, parseWorktrees, Worktrees } from "./git";
 import { ChangeCounter } from "./change-counts";
-import { findIssueKey, onConfigProblems, readConfig } from "./config";
+import {
+	findIssueKey,
+	onConfigProblems,
+	ProjectConfig,
+	readConfig,
+} from "./config";
 import { canonicalPath, expandHome, isWithinDirectory } from "./paths";
 import { GitHubClient } from "./github";
 import { message, PullRequest, Worktree } from "./model";
@@ -341,8 +346,9 @@ export class Worky implements vscode.Disposable {
 	/** worky.json's remote, unless the repository has no such remote: then Worky finds one itself. */
 	private async projectRemote(
 		repositoryPath: string,
-		remote: string | undefined,
+		project: ProjectConfig,
 	): Promise<string> {
+		const remote = project.remote;
 		const remotes = remote
 			? (await git(repositoryPath, ["remote"]))
 					.split("\n")
@@ -350,12 +356,14 @@ export class Worky implements vscode.Disposable {
 			: [];
 		const missing =
 			remote && !remotes.includes(remote) ? remote : undefined;
-		if (missing && missing !== this.ignoredRemote)
+		// Like other worky.json problems: reported again once the configuration changes.
+		const key = missing && JSON.stringify(project);
+		if (key && key !== this.ignoredRemote)
 			this.notifications.show(
 				`Worky ignored remote “${missing}” in worky.json: the repository has no such Git remote.`,
 				"warning",
 			);
-		this.ignoredRemote = missing;
+		this.ignoredRemote = key;
 		return missing ? "" : (remote ?? "");
 	}
 
@@ -522,7 +530,7 @@ export class Worky implements vscode.Disposable {
 			const worktreesPath = config.get<string>("worktreesPath");
 			const remote =
 				config.get<string>("remote") ||
-				(await this.projectRemote(repositoryPath, project.remote));
+				(await this.projectRemote(repositoryPath, project));
 			const values = {
 				repositoryPath,
 				worktreesPath: worktreesPath

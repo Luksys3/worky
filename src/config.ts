@@ -214,8 +214,10 @@ export function parseConfig(
 		problems.push(`${field} was ignored: ${reason}.`);
 	const read: Record<string, unknown> = {};
 	for (const [key, input] of Object.entries(value)) {
-		const field =
-			configSchema.shape[key as keyof typeof configSchema.shape];
+		// Own keys only: "constructor" or "__proto__" must not find inherited properties.
+		const field = Object.hasOwn(configSchema.shape, key)
+			? configSchema.shape[key as keyof typeof configSchema.shape]
+			: undefined;
 		if (!field) {
 			problems.push(`Unknown field ${key} was ignored.`);
 			continue;
@@ -248,7 +250,11 @@ export function parseConfig(
 					const entry =
 						schema instanceof z.ZodRecord
 							? schema.valueType
-							: schema.shape[name as keyof typeof schema.shape];
+							: Object.hasOwn(schema.shape, name)
+								? schema.shape[
+										name as keyof typeof schema.shape
+									]
+								: undefined;
 					const label =
 						schema instanceof z.ZodRecord
 							? `${key}["${name}"]`

@@ -103,6 +103,26 @@ test("an unknown field is ignored and the rest of worky.json still applies", () 
 		/teardown\[1\] was ignored: unknown field cdw/,
 	);
 	assert.deepEqual(parsed({ $schema: "./schema.json" }).problems, []);
+	// Keys that name inherited properties are unknown fields like any other.
+	const prototypeKeys = parsed(
+		JSON.parse(
+			'{"constructor": 1, "__proto__": 2, "toString": 3, "baseBranch": "main", "pullRequests": {"enabled": false, "__proto__": 1, "constructor": 2}, "reviewTimeHours": 8, "reviewTimeLabels": {"__proto__": 4, "constructor": 1}}',
+		),
+	);
+	assert.deepEqual(prototypeKeys.config, {
+		baseBranch: "main",
+		pullRequests: { enabled: false },
+		reviewTimeHours: 8,
+		reviewTimeLabels: JSON.parse('{"__proto__": 4, "constructor": 1}'),
+		setup: [],
+	});
+	assert.deepEqual(prototypeKeys.problems, [
+		"Unknown field constructor was ignored.",
+		"Unknown field __proto__ was ignored.",
+		"Unknown field toString was ignored.",
+		"Unknown field pullRequests.__proto__ was ignored.",
+		"Unknown field pullRequests.constructor was ignored.",
+	]);
 });
 
 test("a setting with the wrong type is dropped alone; valid settings next to it still apply", () => {
